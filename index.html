@@ -974,20 +974,23 @@
         button.classList.remove("is-published");
         button.textContent = "Publishing...";
         try {
-          const currentResponse = await fetch(`${apiUrl}?ref=main`, { headers });
-          if (!currentResponse.ok) throw new Error(errorForResponse(currentResponse));
-          const currentFile = await currentResponse.json();
-          if (!currentFile.sha) throw new Error("GitHub did not return the current index.html SHA.");
-
           const htmlString = generateUpdatedHTML();
           const base64Html = btoa(unescape(encodeURIComponent(htmlString)));
+          const currentResponse = await fetch(`${apiUrl}?ref=main&_=${Date.now()}`, {
+            cache: "no-store",
+            headers
+          });
+          if (!currentResponse.ok) throw new Error(errorForResponse(currentResponse));
+          const data = await currentResponse.json();
+          if (!data.sha) throw new Error("GitHub did not return the current index.html SHA.");
+
           const updateResponse = await fetch(apiUrl, {
             method: "PUT",
             headers: { ...headers, "Content-Type": "application/json" },
             body: JSON.stringify({
               message: "Update Crimson Leaf site via Live Admin Mode",
               content: base64Html,
-              sha: currentFile.sha,
+              sha: data.sha,
               branch: "main"
             })
           });
