@@ -268,6 +268,10 @@
     .admin-button, .admin-card-button { min-height: 34px; padding: 7px 10px; color: white; border: 1px solid rgba(203,213,225,.3); background: #17191e; font: 700 10px/1.2 var(--body); cursor: pointer; }
     .admin-button:hover, .admin-card-button:hover { border-color: var(--ember); background: #351416; }
     .admin-button-primary { border-color: var(--red); background: var(--red-deep); }
+    .admin-button-publish { border-color: #ef4444; background: linear-gradient(135deg, #dc2626, #7f1d1d); box-shadow: 0 0 16px rgba(239,68,68,.48); text-shadow: 0 0 8px rgba(255,255,255,.35); }
+    .admin-button-publish:hover { border-color: #fca5a5; background: linear-gradient(135deg, #ef4444, #991b1b); box-shadow: 0 0 22px rgba(239,68,68,.68); }
+    .admin-button-publish.is-published, .admin-button-publish.is-published:hover { border-color: #4ade80; background: #166534; box-shadow: 0 0 16px rgba(74,222,128,.35); }
+    .admin-button:disabled { cursor: wait; opacity: .75; }
     .admin-editable[contenteditable="true"] { outline: 1px dashed rgba(239,68,68,.65); outline-offset: 3px; cursor: text; }
     .admin-card { outline: 1px dashed rgba(239,68,68,.55); outline-offset: 3px; }
     .admin-card-tools { position: absolute; z-index: 10; top: 8px; right: 8px; display: flex; gap: 5px; }
@@ -278,6 +282,7 @@
     .admin-dialog h2 { margin: 0 0 16px; font: 700 28px/1 var(--heading); text-transform: uppercase; }
     .admin-dialog label { display: block; margin: 12px 0 5px; color: var(--silver); font-size: 11px; font-weight: 700; }
     .admin-dialog input, .admin-dialog textarea { width: 100%; padding: 10px; color: white; border: 1px solid var(--line); background: #090a0d; font: 12px/1.5 var(--body); }
+    .admin-dialog p { color: var(--muted); font-size: 11px; line-height: 1.5; }
     .admin-dialog textarea { min-height: 100px; resize: vertical; }
     .admin-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
     body.admin-active { padding-bottom: 90px; }
@@ -703,7 +708,9 @@
           <button class="admin-button" type="button" data-admin-action="add-sponsor">+ Add Sponsor</button>
           <button class="admin-button" type="button" data-admin-action="add-tournament">+ Add Tournament</button>
           <button class="admin-button" type="button" data-admin-action="edit-links">Edit Links &amp; Bio</button>
-          <button class="admin-button admin-button-primary" type="button" data-admin-action="save">Save &amp; Download Updated index.html</button>
+          <button class="admin-button" type="button" data-admin-action="github-token">GitHub Token</button>
+          <button class="admin-button admin-button-primary" type="button" data-admin-action="save">Download index.html</button>
+          <button class="admin-button admin-button-publish" type="button" data-admin-action="publish">Publish Live</button>
           <button class="admin-button" type="button" data-admin-action="exit">Exit Admin Mode</button>`;
         document.body.appendChild(toolbar);
       };
@@ -773,7 +780,43 @@
         $("#admin-about", dialog).value = SITE_CONFIG.teamInfo.about;
         dialog.showModal();
       };
-      const downloadUpdatedHTML = () => {
+      const openGitHubTokenDialog = (publishAfterSave = false) => {
+        let dialog = document.querySelector(".admin-token-dialog");
+        if (!dialog) {
+          dialog = document.createElement("dialog");
+          dialog.className = "admin-dialog admin-token-dialog";
+          dialog.dataset.adminUi = "";
+          dialog.innerHTML = `<form>
+            <h2>GitHub Token</h2>
+            <p>Use a fine-grained token scoped to RayoLX/CrimsonLeaf with Contents read and write access. It is saved only in this browser's local storage, which scripts on this site can access.</p>
+            <label for="admin-github-token">Personal access token</label><input id="admin-github-token" type="password" autocomplete="off" spellcheck="false" required>
+            <div class="admin-dialog-actions"><button class="admin-button" type="button" data-admin-action="close-dialog">Cancel</button><button class="admin-button admin-button-primary" type="submit">Save token</button></div>
+          </form>`;
+          dialog.querySelector("form").addEventListener("submit", (event) => {
+            event.preventDefault();
+            const token = $("#admin-github-token", dialog).value.trim();
+            if (!token) return;
+            try {
+              window.localStorage.setItem("clf_gh_token", token);
+            } catch {
+              window.alert("Could not save the GitHub token in this browser's local storage.");
+              return;
+            }
+            dialog.close();
+            if (publishAfterSave) void publishLive();
+          });
+          dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
+          document.body.appendChild(dialog);
+        }
+        try {
+          $("#admin-github-token", dialog).value = window.localStorage.getItem("clf_gh_token") || "";
+        } catch {
+          window.alert("Could not access this browser's local storage.");
+          return;
+        }
+        dialog.showModal();
+      };
+      const generateUpdatedHTML = () => {
         const clone = document.documentElement.cloneNode(true);
         clone.querySelectorAll("[data-admin-ui]").forEach((element) => element.remove());
         clone.querySelectorAll("[contenteditable]").forEach((field) => {
@@ -792,13 +835,74 @@
           script.textContent = script.textContent.slice(0, start) + replacement + script.textContent.slice(end + endMarker.length);
         });
         clone.querySelector("body").classList.remove("admin-active");
-        const blob = new Blob([`<!doctype html>\n${clone.outerHTML}`], { type: "text/html;charset=utf-8" });
+        return `<!doctype html>\n${clone.outerHTML}`;
+      };
+      const downloadUpdatedHTML = () => {
+        const blob = new Blob([generateUpdatedHTML()], { type: "text/html;charset=utf-8" });
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
         link.href = url;
         link.download = "index.html";
         link.click();
         URL.revokeObjectURL(url);
+      };
+      const publishLive = async () => {
+        const button = $("[data-admin-action='publish']");
+        if (!button || button.disabled) return;
+        let token;
+        try {
+          token = window.localStorage.getItem("clf_gh_token");
+        } catch {
+          window.alert("Could not access this browser's local storage.");
+          return;
+        }
+        if (!token) {
+          openGitHubTokenDialog(true);
+          return;
+        }
+
+        const apiUrl = "https://api.github.com/repos/RayoLX/CrimsonLeaf/contents/index.html";
+        const headers = {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28"
+        };
+        const errorForResponse = (response) => {
+          if (response.status === 401) return "GitHub rejected the token. Check that it is valid and has not expired.";
+          if (response.status === 403) return "GitHub denied access. The token needs Contents read and write permission for RayoLX/CrimsonLeaf.";
+          if (response.status === 404) return "GitHub could not find the repository or index.html. Check the token's repository access.";
+          return `GitHub returned HTTP ${response.status}.`;
+        };
+        button.disabled = true;
+        button.classList.remove("is-published");
+        button.textContent = "Publishing...";
+        try {
+          const currentResponse = await fetch(`${apiUrl}?ref=main`, { headers });
+          if (!currentResponse.ok) throw new Error(errorForResponse(currentResponse));
+          const currentFile = await currentResponse.json();
+          if (!currentFile.sha) throw new Error("GitHub did not return the current index.html SHA.");
+
+          const htmlString = generateUpdatedHTML();
+          const base64Html = btoa(unescape(encodeURIComponent(htmlString)));
+          const updateResponse = await fetch(apiUrl, {
+            method: "PUT",
+            headers: { ...headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              message: "Update Crimson Leaf site via Live Admin Mode",
+              content: base64Html,
+              sha: currentFile.sha,
+              branch: "main"
+            })
+          });
+          if (!updateResponse.ok) throw new Error(errorForResponse(updateResponse));
+          button.textContent = "Published! Live in ~45s";
+          button.classList.add("is-published");
+        } catch (error) {
+          button.textContent = "Publish Live";
+          window.alert(`Could not publish the site: ${error.message || "Network error. Check your connection and try again."}`);
+        } finally {
+          button.disabled = false;
+        }
       };
       const askForAdminPin = () => {
         if (adminActive) return;
@@ -851,8 +955,10 @@
         const action = button.dataset.adminAction;
         if (action === "exit") { disableAdminEditing(); return; }
         if (action === "edit-links") { openLinksDialog(); return; }
-        if (action === "close-dialog") { document.querySelector(".admin-dialog")?.close(); return; }
+        if (action === "github-token") { openGitHubTokenDialog(); return; }
+        if (action === "close-dialog") { button.closest("dialog")?.close(); return; }
         if (action === "save") { downloadUpdatedHTML(); return; }
+        if (action === "publish") { void publishLive(); return; }
         if (action.startsWith("add-")) {
           if (action === "add-player") {
             const name = window.prompt("Player name:", "New Player");
