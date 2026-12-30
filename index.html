@@ -106,7 +106,7 @@
     }
     .nav { min-height: 76px; display: flex; align-items: center; justify-content: space-between; gap: 26px; }
     .brand { display: inline-flex; align-items: center; gap: 10px; flex: 0 0 auto; }
-    .brand img { width: 38px; height: 38px; object-fit: cover; border: 1px solid rgba(248, 250, 252, .7); clip-path: polygon(20% 0, 80% 0, 100% 20%, 100% 80%, 80% 100%, 20% 100%, 0 80%, 0 20%); }
+    .brand img { width: 38px; height: 38px; object-fit: contain; }
     .brand b { font: 700 25px/1 var(--heading); letter-spacing: .08em; }
     .nav-links { display: flex; align-items: center; justify-content: center; gap: clamp(14px, 2.2vw, 32px); margin: 0; padding: 0; list-style: none; }
     .nav-links a { color: #b7bdc7; font-size: 11px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; transition: color .2s; }
@@ -144,13 +144,12 @@
       display: block;
       width: 100%;
       height: 100%;
-      object-fit: cover;
+      object-fit: contain;
       mix-blend-mode: lighten;
-      filter: drop-shadow(0 0 28px rgba(220, 38, 38, .75)) drop-shadow(0 0 12px rgba(255, 255, 255, .25));
+      filter: drop-shadow(0 0 24px rgba(220, 38, 38, 0.85)) drop-shadow(0 0 8px rgba(255, 255, 255, 0.3));
       transform-style: preserve-3d;
       transition: filter .25s, transform .16s ease-out;
     }
-    .hero-crest-stage:hover .hero-crest { filter: drop-shadow(0 0 34px rgba(220, 38, 38, .88)) drop-shadow(0 0 14px rgba(255, 255, 255, .3)); }
     h1 { margin: 15px 0 7px; font: 700 clamp(44px, 8vw, 100px)/.83 var(--heading); letter-spacing: .035em; text-transform: uppercase; text-shadow: 0 4px 34px rgba(0,0,0,.7); }
     h1 span { color: var(--ember); }
     .hero-tagline { margin: 20px 0 28px; color: #d7dbe2; font: 700 clamp(11px, 1.5vw, 14px)/1.4 var(--body); letter-spacing: .18em; }
@@ -506,6 +505,109 @@
           return ["https:", "http:"].includes(parsed.protocol) ? parsed.href : "";
         } catch { return ""; }
       };
+      const cleanCrestBackground = () => {
+        const crestImages = document.querySelectorAll(".brand img, .hero-crest");
+        const source = crestImages[0]?.getAttribute("src");
+        if (!source) {
+          console.error("Could not find the crest logo image to process.");
+          return;
+        }
+
+        const image = new Image();
+        image.onload = () => {
+          const canvas = document.createElement("canvas");
+          canvas.width = image.naturalWidth;
+          canvas.height = image.naturalHeight;
+          const context = canvas.getContext("2d", { willReadFrequently: true });
+          if (!context) {
+            console.error("Could not create a canvas context for the crest logo.");
+            return;
+          }
+
+          context.drawImage(image, 0, 0);
+          const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
+          const { data } = imageData;
+          const width = canvas.width;
+          const height = canvas.height;
+          const pixelCount = width * height;
+          const states = new Uint8Array(pixelCount);
+          const queue = new Int32Array(pixelCount);
+          let head = 0;
+          let tail = 0;
+          const isBackground = (pixel) => {
+            const offset = pixel * 4;
+            return data[offset] < 55 && data[offset + 1] < 55 && data[offset + 2] < 65;
+          };
+          const addBackground = (pixel) => {
+            if (states[pixel] || !isBackground(pixel)) return;
+            states[pixel] = 1;
+            queue[tail++] = pixel;
+          };
+
+          addBackground(0);
+          addBackground(width - 1);
+          addBackground((height - 1) * width);
+          addBackground(pixelCount - 1);
+          while (head < tail) {
+            const pixel = queue[head++];
+            const x = pixel % width;
+            const y = Math.floor(pixel / width);
+            for (let dy = -1; dy <= 1; dy++) {
+              for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nextX = x + dx;
+                const nextY = y + dy;
+                if (nextX >= 0 && nextX < width && nextY >= 0 && nextY < height) {
+                  addBackground(nextY * width + nextX);
+                }
+              }
+            }
+          }
+
+          const backgroundCount = tail;
+          for (let index = 0; index < backgroundCount; index++) {
+            data[queue[index] * 4 + 3] = 0;
+          }
+
+          let layerStart = 0;
+          let layerEnd = backgroundCount;
+          for (let layer = 1; layer <= 2; layer++) {
+            const nextLayerStart = tail;
+            for (let index = layerStart; index < layerEnd; index++) {
+              const pixel = queue[index];
+              const x = pixel % width;
+              const y = Math.floor(pixel / width);
+              for (let dy = -1; dy <= 1; dy++) {
+                for (let dx = -1; dx <= 1; dx++) {
+                  const nextX = x + dx;
+                  const nextY = y + dy;
+                  if (nextX < 0 || nextX >= width || nextY < 0 || nextY >= height) continue;
+                  const nextPixel = nextY * width + nextX;
+                  if (states[nextPixel]) continue;
+                  const offset = nextPixel * 4;
+                  if (data[offset] >= 110 || data[offset + 1] >= 110 || data[offset + 2] >= 120) continue;
+                  states[nextPixel] = layer + 1;
+                  const brightness = (data[offset] + data[offset + 1] + data[offset + 2]) / 3;
+                  const opacity = Math.max(.18, Math.min(.75, (brightness - 20) / 120)) * (layer === 1 ? .65 : .9);
+                  data[offset + 3] = Math.round(data[offset + 3] * opacity);
+                  queue[tail++] = nextPixel;
+                }
+              }
+            }
+            layerStart = nextLayerStart;
+            layerEnd = tail;
+          }
+
+          context.putImageData(imageData, 0, 0);
+          const cleanedLogo = canvas.toDataURL("image/png");
+          crestImages.forEach((crest) => { crest.src = cleanedLogo; });
+        };
+        image.onerror = () => {
+          console.error("Could not load the crest logo for transparency processing.");
+        };
+        image.src = source;
+      };
+      cleanCrestBackground();
       const info = SITE_CONFIG.teamInfo;
       document.title = `${info.name} // ${info.tag} Esports`;
       const teamNameParts = info.name.trim().split(/\s+/);
